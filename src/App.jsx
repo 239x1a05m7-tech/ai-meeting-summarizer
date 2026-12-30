@@ -1,706 +1,1088 @@
-import { useState } from "react";
+
+import React, { useEffect, useState } from "react";
 import "./App.css";
 
+const BACKEND_URL = "";
+
+const EMPTY_STATS = {
+  total_meetings: 0,
+  summaries_generated: 0,
+  total_action_items: 0,
+  total_decisions: 0
+};
+
 function App() {
-  const [activePage, setActivePage] = useState("dashboard");
+  const [user, setUser] = useState(null);
+  const [authMode, setAuthMode] = useState("login");
+  const [authForm, setAuthForm] = useState({
+    name: "",
+    email: "",
+    password: ""
+  });
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [activePage, setActivePage] = useState("Dashboard");
+  const [backendStatus, setBackendStatus] = useState("Checking...");
   const [file, setFile] = useState(null);
   const [processing, setProcessing] = useState(false);
-  const [showSummary, setShowSummary] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [meetings, setMeetings] = useState([]);
+  const [stats, setStats] = useState(EMPTY_STATS);
+  const [result, setResult] = useState(null);
 
-  const handleFileChange = (event) => {
-    const selectedFile = event.target.files[0];
+  const [newTask, setNewTask] = useState({
+    task: "",
+    assigned_to: "",
+    deadline: ""
+  });
+  const [editingTaskId, setEditingTaskId] = useState(null);
+  const [editForm, setEditForm] = useState({
+    task: "",
+    assigned_to: "",
+    deadline: "",
+    status: "Pending"
+  });
+  const [savingTask, setSavingTask] = useState(false);
 
-    if (selectedFile) {
-      setFile(selectedFile);
-      setShowSummary(false);
+  async function apiRequest(path, options = {}) {
+    const response = await fetch(`${BACKEND_URL}${path}`, {
+      ...options,
+      credentials: "include"
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(data.error || data.message || "Request failed.");
     }
-  };
 
-  const generateSummary = () => {
+    return data;
+  }
+
+  useEffect(() => {
+    checkBackend();
+    restoreSession();
+  }, []);
+
+  async function checkBackend() {
+    try {
+      await apiRequest("/");
+      setBackendStatus("Connected");
+    } catch {
+      setBackendStatus("Disconnected");
+    }
+  }
+
+  async function restoreSession() {
+    try {
+      const data = await apiRequest("/auth/me");
+      setUser(data.user);
+      await refreshData();
+    } catch {
+      setUser(null);
+    }
+  }
+
+  async function refreshData() {
+    await Promise.all([loadMeetings(), loadStats()]);
+  }
+
+  async function loadMeetings() {
+    try {
+      const data = await apiRequest("/meetings");
+      setMeetings(data.meetings || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function loadStats() {
+    try {
+      const data = await apiRequest("/stats");
+      setStats({ ...EMPTY_STATS, ...data });
+    } catch (err) {
+      console.error("Could not load statistics:", err);
+    }
+  }
+
+  function showMessage(message) {
+    setSuccess(message);
+    setError("");
+    window.setTimeout(() => setSuccess(""), 3500);
+  }
+
+  async function handleAuthentication(event) {
+    event.preventDefault();
+    setAuthLoading(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const endpoint =
+        authMode === "register" ? "/auth/register" : "/auth/login";
+
+      const payload =
+        authMode === "register"
+          ? authForm
+          : {
+              email: authForm.email,
+              password: authForm.password
+            };
+
+      const data = await apiRequest(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      setUser(data.user);
+      setAuthForm({ name: "", email: "", password: "" });
+      setActivePage("Dashboard");
+      await refreshData();
+
+      showMessage(
+        authMode === "register"
+          ? "Account created successfully."
+          : "Welcome back."
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await apiRequest("/auth/logout", { method: "POST" });
+      setUser(null);
+      setMeetings([]);
+      setResult(null);
+      setStats(EMPTY_STATS);
+      setActivePage("Dashboard");
+      setError("");
+      setSuccess("");
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleUpload(event) {
+    event.preventDefault();
+
     if (!file) {
-      alert("Please upload a meeting file first.");
+      setError("Please select an audio file first.");
       return;
     }
 
     setProcessing(true);
+    setError("");
+    setSuccess("");
+    setResult(null);
 
-    setTimeout(() => {
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const uploaded = await apiRequest("/upload", {
+        method: "POST",
+        body: formData
+      });
+
+      const meeting = await apiRequest(
+        `/meetings/${uploaded.meeting_id}`
+      );
+
+      setResult(meeting);
+      setActivePage("Summary");
+      setFile(null);
+      showMessage("Meeting processed successfully.");
+      await refreshData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
       setProcessing(false);
-      setShowSummary(true);
-      setActivePage("summary");
-    }, 2000);
-  };
+    }
+  }
 
-  return (
-    <div className="app">
+  async function openMeeting(id) {
+    setError("");
 
-      {/* Sidebar */}
+    try {
+      const meeting = await apiRequest(`/meetings/${id}`);
+      setResult(meeting);
+      setActivePage("Summary");
+      setEditingTaskId(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function startEditing(task) {
+    setEditingTaskId(task.id);
+    setEditForm({
+      task: task.task || "",
+      assigned_to: task.assigned_to || "",
+      deadline: task.deadline || "",
+      status: task.status || "Pending"
+    });
+  }
+
+  function cancelEditing() {
+    setEditingTaskId(null);
+    setEditForm({
+      task: "",
+      assigned_to: "",
+      deadline: "",
+      status: "Pending"
+    });
+  }
+
+  async function reloadCurrentMeeting() {
+    const meeting = await apiRequest(`/meetings/${result.id}`);
+    setResult(meeting);
+  }
+
+  async function saveTask(taskId) {
+    if (!editForm.task.trim()) {
+      setError("Task description cannot be empty.");
+      return;
+    }
+
+    setSavingTask(true);
+    setError("");
+
+    try {
+      await apiRequest(`/tasks/${taskId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editForm)
+      });
+
+      await reloadCurrentMeeting();
+      cancelEditing();
+      showMessage("Task updated.");
+      await loadStats();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingTask(false);
+    }
+  }
+
+  async function changeTaskStatus(task, status) {
+    try {
+      await apiRequest(`/tasks/${task.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: task.task,
+          assigned_to: task.assigned_to,
+          deadline: task.deadline,
+          status
+        })
+      });
+
+      await reloadCurrentMeeting();
+      showMessage("Task status updated.");
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function addTask(event) {
+    event.preventDefault();
+
+    if (!newTask.task.trim() || !result?.id) {
+      setError("Enter a task description.");
+      return;
+    }
+
+    setSavingTask(true);
+    setError("");
+
+    try {
+      await apiRequest(`/meetings/${result.id}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newTask)
+      });
+
+      await reloadCurrentMeeting();
+      setNewTask({ task: "", assigned_to: "", deadline: "" });
+      showMessage("Task added.");
+      await loadStats();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingTask(false);
+    }
+  }
+
+  async function deleteTask(taskId) {
+    if (!window.confirm("Delete this task?")) return;
+
+    try {
+      await apiRequest(`/tasks/${taskId}`, { method: "DELETE" });
+      await reloadCurrentMeeting();
+      showMessage("Task deleted.");
+      await loadStats();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function downloadMinutes() {
+    if (!result) return;
+
+    const summary = result.structured_summary || {};
+    const tasks = summary.action_item_details || [];
+
+    const content = [
+      "AI MEETING SUMMARIZER - MEETING MINUTES",
+      `File: ${result.filename || "Meeting"}`,
+      `Date: ${result.meeting_date || ""}`,
+      "",
+      "MEETING OVERVIEW",
+      summary.overview || "",
+      "",
+      "DISCUSSION POINTS",
+      ...(summary.discussion_points || []).map(
+        (item, i) => `${i + 1}. ${item}`
+      ),
+      "",
+      "DECISIONS",
+      ...(summary.decisions || []).map(
+        (item, i) => `${i + 1}. ${item}`
+      ),
+      "",
+      "ACTION ITEMS",
+      ...tasks.map(
+        (task, i) =>
+          `${i + 1}. ${task.task}\nAssigned to: ${task.assigned_to}\nDeadline: ${task.deadline}\nStatus: ${task.status}`
+      ),
+      "",
+      "CONCLUSION",
+      summary.conclusion || "",
+      "",
+      "TRANSCRIPT",
+      result.transcript || ""
+    ].join("\n");
+
+    const blob = new Blob([content], {
+      type: "text/plain;charset=utf-8"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "meeting-minutes.txt";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const summary = result?.structured_summary || {};
+  const tasks = summary.action_item_details || [];
+
+  function renderAuthPage() {
+    return (
+      <div style={{
+        minHeight: "100vh",
+        display: "grid",
+        placeItems: "center",
+        padding: "24px",
+        background: "linear-gradient(135deg, #f4f0fc, #ffffff)"
+      }}>
+        <section className="panel" style={{
+          width: "100%",
+          maxWidth: "430px",
+          padding: "32px",
+          boxSizing: "border-box"
+        }}>
+          <div style={{ textAlign: "center", marginBottom: "24px" }}>
+            <div className="brand-icon" style={{ margin: "0 auto 12px" }}>
+              AI
+            </div>
+            <h1>Meeting AI</h1>
+            <p className="muted">Secure AI Meeting Summarizer</p>
+          </div>
+
+          {error && <div className="alert alert-error">{error}</div>}
+
+          <h2>
+            {authMode === "register" ? "Create your account" : "Welcome back"}
+          </h2>
+
+          <p className="muted">
+            {authMode === "register"
+              ? "Register to manage your meetings."
+              : "Log in to access your meetings."}
+          </p>
+
+          <form onSubmit={handleAuthentication}>
+            {authMode === "register" && (
+              <label>
+                Full name
+                <input
+                  type="text"
+                  value={authForm.name}
+                  onChange={e =>
+                    setAuthForm({ ...authForm, name: e.target.value })
+                  }
+                  placeholder="Your name"
+                  autoComplete="name"
+                  required
+                />
+              </label>
+            )}
+
+            <label>
+              Email address
+              <input
+                type="email"
+                value={authForm.email}
+                onChange={e =>
+                  setAuthForm({ ...authForm, email: e.target.value })
+                }
+                placeholder="you@example.com"
+                autoComplete="email"
+                required
+              />
+            </label>
+
+            <label>
+              Password
+              <input
+                type="password"
+                value={authForm.password}
+                onChange={e =>
+                  setAuthForm({ ...authForm, password: e.target.value })
+                }
+                placeholder="At least 8 characters"
+                minLength={8}
+                autoComplete={
+                  authMode === "register" ? "new-password" : "current-password"
+                }
+                required
+              />
+            </label>
+
+            <button
+              className="primary-btn full-btn"
+              disabled={authLoading}
+            >
+              {authLoading
+                ? "Please wait..."
+                : authMode === "register"
+                  ? "Create account"
+                  : "Login"}
+            </button>
+          </form>
+
+          <p style={{ textAlign: "center", marginTop: "20px" }}>
+            {authMode === "register"
+              ? "Already have an account? "
+              : "New to Meeting AI? "}
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => {
+                setAuthMode(
+                  authMode === "register" ? "login" : "register"
+                );
+                setError("");
+              }}
+            >
+              {authMode === "register" ? "Login" : "Create account"}
+            </button>
+          </p>
+
+          <p className="muted">Backend: {backendStatus}</p>
+        </section>
+      </div>
+    );
+  }
+
+  function renderSidebar() {
+    const pages = [
+      ["Dashboard", "▦"],
+      ["Upload Meeting", "＋"],
+      ["Summary", "▤"],
+      ["Meeting History", "◷"],
+      ["Settings", "⚙"]
+    ];
+
+    return (
       <aside className="sidebar">
-
-        <div className="logo">
-          <div className="logo-icon">AI</div>
+        <div className="brand">
+          <div className="brand-icon">AI</div>
           <div>
             <h2>Meeting AI</h2>
-            <span>Summarizer</span>
+            <span>SMART SUMMARIZER</span>
           </div>
         </div>
 
+        <p className="nav-label">WORKSPACE</p>
+
         <nav>
-
-          <button
-            className={activePage === "dashboard" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("dashboard")}
-          >
-            <span>🏠</span>
-            Dashboard
-          </button>
-
-          <button
-            className={activePage === "upload" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("upload")}
-          >
-            <span>🎙️</span>
-            Upload Meeting
-          </button>
-
-          <button
-            className={activePage === "summary" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("summary")}
-          >
-            <span>📋</span>
-            Summary
-          </button>
-
-          <button
-            className={activePage === "history" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("history")}
-          >
-            <span>📚</span>
-            Meeting History
-          </button>
-
-          <button
-            className={activePage === "settings" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("settings")}
-          >
-            <span>⚙️</span>
-            Settings
-          </button>
-
+          {pages.map(([name, icon]) => (
+            <button
+              key={name}
+              className={`nav-link ${activePage === name ? "active" : ""}`}
+              onClick={() => {
+                setActivePage(name);
+                setError("");
+                setSuccess("");
+              }}
+            >
+              <span className="nav-icon">{icon}</span>
+              {name}
+            </button>
+          ))}
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="help-box">
-            <div className="help-icon">?</div>
+          <div className="connection">
+            <span className={`status-dot ${
+              backendStatus === "Connected" ? "online" : "offline"
+            }`} />
             <div>
-              <strong>Need Help?</strong>
-              <p>Learn how to use Meeting AI</p>
+              <strong>Backend</strong>
+              <small>{backendStatus}</small>
             </div>
+          </div>
+          <p>AI Meeting Summarizer</p>
+        </div>
+      </aside>
+    );
+  }
+
+  function renderDashboard() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">OVERVIEW</p>
+            <h1>Dashboard</h1>
+            <p className="muted">
+              Manage your meetings, summaries and action items.
+            </p>
+          </div>
+          <button
+            className="primary-btn"
+            onClick={() => setActivePage("Upload Meeting")}
+          >
+            + Upload Meeting
+          </button>
+        </div>
+
+        <div className="stats-grid">
+          <StatCard title="Total Meetings" value={stats.total_meetings} icon="▤" />
+          <StatCard title="Summaries Generated" value={stats.summaries_generated} icon="✧" />
+          <StatCard title="Action Items" value={stats.total_action_items} icon="✓" />
+          <StatCard title="Decisions" value={stats.total_decisions} icon="◆" />
+        </div>
+
+        <section className="panel">
+          <div className="section-heading">
+            <div>
+              <h2>Recent Meetings</h2>
+              <p className="muted">Your latest processed meetings.</p>
+            </div>
+            <button
+              className="text-btn"
+              onClick={() => setActivePage("Meeting History")}
+            >
+              View all
+            </button>
+          </div>
+
+          {meetings.length === 0 ? (
+            <EmptyState text="No meetings yet. Upload an audio file to get started." />
+          ) : (
+            <div className="meeting-list">
+              {meetings.slice(0, 5).map(meeting => (
+                <div className="meeting-row" key={meeting.id}>
+                  <div className="meeting-file-icon">♫</div>
+                  <div className="meeting-info">
+                    <strong>{meeting.filename}</strong>
+                    <small>{meeting.meeting_date}</small>
+                  </div>
+                  <button
+                    className="outline-btn"
+                    onClick={() => openMeeting(meeting.id)}
+                  >
+                    View summary
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  function renderUpload() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">NEW MEETING</p>
+            <h1>Upload Meeting</h1>
+            <p className="muted">
+              Upload an audio recording to generate smart meeting minutes.
+            </p>
           </div>
         </div>
 
-      </aside>
+        <section className="panel upload-panel">
+          <div className="upload-symbol">♫</div>
+          <h2>Upload your meeting audio</h2>
+          <p className="muted">
+            Supported formats: MP3, WAV, M4A, MP4, MPEG and WEBM.
+          </p>
 
-      {/* Main Content */}
-      <main className="main">
+          <form onSubmit={handleUpload}>
+            <label className="file-drop">
+              <span className="upload-cloud">↑</span>
+              <strong>{file ? file.name : "Choose an audio file"}</strong>
+              <small>Click here to browse your computer</small>
+              <input
+                type="file"
+                accept=".mp3,.wav,.m4a,.mp4,.mpeg,.webm,audio/*,video/mp4"
+                onChange={e => setFile(e.target.files?.[0] || null)}
+              />
+            </label>
 
-        {/* Header */}
-        <header className="header">
-
-          <div>
-            <h1>
-              {activePage === "dashboard" && "Dashboard"}
-              {activePage === "upload" && "Upload Meeting"}
-              {activePage === "summary" && "Meeting Summary"}
-              {activePage === "history" && "Meeting History"}
-              {activePage === "settings" && "Settings"}
-            </h1>
-
-            <p>
-              {activePage === "dashboard" &&
-                "Manage and summarize your meetings easily."}
-
-              {activePage === "upload" &&
-                "Upload your meeting recording to generate a summary."}
-
-              {activePage === "summary" &&
-                "View important information from your meeting."}
-
-              {activePage === "history" &&
-                "View your previous meeting summaries."}
-
-              {activePage === "settings" &&
-                "Manage your application preferences."}
-            </p>
-          </div>
-
-          <div className="header-right">
-
-            <button className="notification">
-              🔔
-              <span></span>
+            <button className="primary-btn full-btn" disabled={processing}>
+              {processing ? "Processing audio..." : "Generate Meeting Summary"}
             </button>
+          </form>
 
-            <div className="profile">
-              <div className="avatar">S</div>
+          {processing && (
+            <p className="processing-note">
+              Whisper is transcribing your audio. Please keep this page open.
+            </p>
+          )}
+        </section>
 
-              <div>
-                <strong>Swetha</strong>
-                <small>Student</small>
-              </div>
-
-              <span>⌄</span>
-            </div>
-
+        <section className="panel steps-panel">
+          <h2>How it works</h2>
+          <div className="steps-grid">
+            <div><b>01</b><strong>Upload audio</strong><p>Choose your recording.</p></div>
+            <div><b>02</b><strong>Transcription</strong><p>Whisper converts speech into text.</p></div>
+            <div><b>03</b><strong>Smart summary</strong><p>TF-IDF extracts important content.</p></div>
+            <div><b>04</b><strong>Manage tasks</strong><p>Edit and track action items.</p></div>
           </div>
+        </section>
+      </>
+    );
+  }
 
-        </header>
+  function renderTask(task, index) {
+    const isEditing = editingTaskId === task.id;
 
-        {/* Dashboard */}
-        {activePage === "dashboard" && (
-          <section className="content">
+    return (
+      <div className="task-card" key={task.id || index}>
+        {isEditing ? (
+          <div className="edit-task-form">
+            <label>
+              Task description
+              <textarea
+                value={editForm.task}
+                onChange={e =>
+                  setEditForm({ ...editForm, task: e.target.value })
+                }
+              />
+            </label>
 
-            <div className="welcome">
-              <div>
-                <h2>Good Morning! 👋</h2>
-                <p>
-                  Upload your meeting recording and let AI create
-                  a concise summary for you.
-                </p>
-              </div>
-
-              <button
-                className="primary-button"
-                onClick={() => setActivePage("upload")}
-              >
-                + New Meeting
-              </button>
-            </div>
-
-            {/* Statistics */}
-            <div className="stats">
-
-              <div className="stat-card">
-                <div className="stat-icon blue">🎙️</div>
-                <div>
-                  <span>Total Meetings</span>
-                  <h2>24</h2>
-                </div>
-              </div>
-
-              <div className="stat-card">
-                <div className="stat-icon purple">✨</div>
-                <div>
-                  <span>Summarized</span>
-                  <h2>20</h2>
-                </div>
-              </div>
-
-              <div className="stat-card">
-                <div className="stat-icon green">✅</div>
-                <div>
-                  <span>Action Items</span>
-                  <h2>47</h2>
-                </div>
-              </div>
-
-              <div className="stat-card">
-                <div className="stat-icon orange">⏱️</div>
-                <div>
-                  <span>Time Saved</span>
-                  <h2>12h</h2>
-                </div>
-              </div>
-
-            </div>
-
-            {/* Upload Box */}
-            <div className="upload-card">
-
-              <div className="upload-icon">
-                🎙️
-              </div>
-
-              <h2>Summarize a New Meeting</h2>
-
-              <p>
-                Upload your meeting recording and get an AI-powered
-                summary in seconds.
-              </p>
-
-              <button
-                className="upload-button"
-                onClick={() => setActivePage("upload")}
-              >
-                Upload Meeting
-              </button>
-
-              <small>
-                Supported formats: MP3, WAV, M4A, MP4
-              </small>
-
-            </div>
-
-            {/* Recent Meetings */}
-            <div className="section-title">
-
-              <div>
-                <h2>Recent Meetings</h2>
-                <p>Your latest meeting summaries</p>
-              </div>
-
-              <button
-                className="view-button"
-                onClick={() => setActivePage("history")}
-              >
-                View All →
-              </button>
-
-            </div>
-
-            <MeetingList />
-
-          </section>
-        )}
-
-        {/* Upload Page */}
-        {activePage === "upload" && (
-          <section className="content">
-
-            <div className="upload-page">
-
-              <div className="large-upload-icon">
-                🎙️
-              </div>
-
-              <h2>Upload Your Meeting</h2>
-
-              <p>
-                Select an audio or video recording of your meeting.
-              </p>
-
-              <label className="drop-zone">
-
+            <div className="form-grid">
+              <label>
+                Assigned to
                 <input
-                  type="file"
-                  accept=".mp3,.wav,.m4a,.mp4"
-                  onChange={handleFileChange}
+                  value={editForm.assigned_to}
+                  onChange={e =>
+                    setEditForm({ ...editForm, assigned_to: e.target.value })
+                  }
                 />
+              </label>
+              <label>
+                Deadline
+                <input
+                  value={editForm.deadline}
+                  onChange={e =>
+                    setEditForm({ ...editForm, deadline: e.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Status
+                <select
+                  value={editForm.status}
+                  onChange={e =>
+                    setEditForm({ ...editForm, status: e.target.value })
+                  }
+                >
+                  <option>Pending</option>
+                  <option>In Progress</option>
+                  <option>Completed</option>
+                </select>
+              </label>
+            </div>
 
-                <div className="cloud-icon">☁️</div>
+            <div className="task-actions">
+              <button
+                className="primary-btn small-btn"
+                onClick={() => saveTask(task.id)}
+                disabled={savingTask}
+              >
+                Save changes
+              </button>
+              <button className="outline-btn" onClick={cancelEditing}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="task-top">
+              <div className="task-number">{index + 1}</div>
+              <div className="task-main">
+                <strong>{task.task}</strong>
+                <div className="task-meta">
+                  <span>Assigned: {task.assigned_to || "Not specified"}</span>
+                  <span>Deadline: {task.deadline || "Not specified"}</span>
+                </div>
+              </div>
+              <span className={`task-status ${
+                String(task.status).toLowerCase().replace(" ", "-")
+              }`}>
+                {task.status}
+              </span>
+            </div>
 
-                <h3>
-                  {file
-                    ? file.name
-                    : "Drag & drop your meeting file here"}
-                </h3>
-
-                <p>
-                  or click to browse from your computer
-                </p>
-
-                <span>
-                  MP3 • WAV • M4A • MP4
-                </span>
-
+            <div className="task-bottom">
+              <label className="status-control">
+                Update status
+                <select
+                  value={task.status || "Pending"}
+                  onChange={e => changeTaskStatus(task, e.target.value)}
+                >
+                  <option>Pending</option>
+                  <option>In Progress</option>
+                  <option>Completed</option>
+                </select>
               </label>
 
-              {file && (
-                <div className="selected-file">
-
-                  <div className="file-icon">🎵</div>
-
-                  <div>
-                    <strong>{file.name}</strong>
-                    <p>
-                      {(file.size / (1024 * 1024)).toFixed(2)} MB
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={() => setFile(null)}
-                  >
-                    ✕
-                  </button>
-
-                </div>
-              )}
-
-              {processing && (
-                <div className="processing">
-
-                  <div className="spinner"></div>
-
-                  <h3>Analyzing your meeting...</h3>
-
-                  <p>
-                    Converting speech to text and generating summary.
-                  </p>
-
-                </div>
-              )}
-
-              <button
-                className="generate-button"
-                onClick={generateSummary}
-                disabled={processing}
-              >
-                {processing
-                  ? "Processing..."
-                  : "✨ Generate Summary"}
-              </button>
-
+              <div className="task-actions">
+                <button
+                  className="outline-btn"
+                  onClick={() => startEditing(task)}
+                  disabled={!task.id}
+                >
+                  Edit task
+                </button>
+                <button
+                  className="danger-btn"
+                  onClick={() => deleteTask(task.id)}
+                  disabled={!task.id}
+                >
+                  Delete
+                </button>
+              </div>
             </div>
-
-          </section>
+          </>
         )}
+      </div>
+    );
+  }
 
-        {/* Summary Page */}
-        {activePage === "summary" && (
-          <section className="content">
+  function renderSummary() {
+    if (!result) {
+      return (
+        <section className="panel">
+          <EmptyState text="No meeting selected. Upload a recording or open one from Meeting History." />
+          <button
+            className="primary-btn"
+            onClick={() => setActivePage("Upload Meeting")}
+          >
+            Upload Meeting
+          </button>
+        </section>
+      );
+    }
 
-            <div className="summary-top">
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">MEETING MINUTES</p>
+            <h1>{summary.meeting_title || "Meeting Summary"}</h1>
+            <p className="muted">
+              {result.filename} · {result.meeting_date}
+            </p>
+          </div>
+          <button className="primary-btn" onClick={downloadMinutes}>
+            ↓ Download Minutes
+          </button>
+        </div>
 
-              <div>
-                <span className="badge">AI GENERATED</span>
+        <section className="panel">
+          <h2>Meeting Overview</h2>
+          <p className="body-copy">
+            {summary.overview || "No overview available."}
+          </p>
+        </section>
 
-                <h2>Project Discussion Meeting</h2>
+        <section className="panel">
+          <h2>Important Discussion Points</h2>
+          {(summary.discussion_points || []).length ? (
+            <ol className="content-list">
+              {summary.discussion_points.map((point, index) => (
+                <li key={index}>{point}</li>
+              ))}
+            </ol>
+          ) : <p className="muted">No discussion points found.</p>}
+        </section>
 
-                <p>September 26, 2026 • 45 minutes</p>
-              </div>
+        <section className="panel">
+          <h2>Major Decisions Made</h2>
+          {(summary.decisions || []).length ? (
+            <ul className="content-list">
+              {summary.decisions.map((decision, index) => (
+                <li key={index}>{decision}</li>
+              ))}
+            </ul>
+          ) : <p className="muted">No decisions identified.</p>}
+        </section>
 
-              <button className="download-button">
-                📥 Download PDF
-              </button>
-
+        <section className="panel">
+          <div className="section-heading">
+            <div>
+              <h2>Action Items</h2>
+              <p className="muted">Add, edit, assign and track tasks.</p>
             </div>
+            <span className="count-pill">{tasks.length} tasks</span>
+          </div>
 
-            <div className="summary-grid">
-
-              {/* Main Summary */}
-              <div className="summary-main">
-
-                <div className="card">
-
-                  <div className="card-title">
-                    <span>📋</span>
-                    <h3>Meeting Summary</h3>
-                  </div>
-
-                  <p className="summary-text">
-                    The team discussed the development progress of
-                    the AI Meeting Summarizer project. The frontend
-                    design was reviewed and the team discussed the
-                    database and upcoming testing activities.
-                  </p>
-
-                </div>
-
-                <div className="card">
-
-                  <div className="card-title">
-                    <span>💡</span>
-                    <h3>Key Discussion Points</h3>
-                  </div>
-
-                  <ul className="points">
-                    <li>
-                      Frontend development and dashboard design
-                      were discussed.
-                    </li>
-
-                    <li>
-                      The database structure was reviewed.
-                    </li>
-
-                    <li>
-                      Testing activities will begin next week.
-                    </li>
-
-                    <li>
-                      The team discussed project documentation.
-                    </li>
-                  </ul>
-
-                </div>
-
-                <div className="card">
-
-                  <div className="card-title">
-                    <span>🗣️</span>
-                    <h3>Transcript</h3>
-                  </div>
-
-                  <div className="transcript">
-
-                    <div className="speaker">
-                      <div className="speaker-avatar">S1</div>
-
-                      <div>
-                        <strong>Speaker 1</strong>
-                        <p>
-                          Today we will discuss the progress
-                          of our AI Meeting Summarizer project.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="speaker">
-                      <div className="speaker-avatar">S2</div>
-
-                      <div>
-                        <strong>Speaker 2</strong>
-                        <p>
-                          The frontend design has been completed
-                          and we can start integrating the backend.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="speaker">
-                      <div className="speaker-avatar">S1</div>
-
-                      <div>
-                        <strong>Speaker 1</strong>
-                        <p>
-                          We should complete database integration
-                          before starting final testing.
-                        </p>
-                      </div>
-                    </div>
-
-                  </div>
-
-                </div>
-
-              </div>
-
-              {/* Side Cards */}
-              <div className="summary-side">
-
-                <div className="card">
-
-                  <div className="card-title">
-                    <span>✅</span>
-                    <h3>Decisions</h3>
-                  </div>
-
-                  <div className="decision">
-                    <span>✓</span>
-                    <p>
-                      React will be used for the frontend.
-                    </p>
-                  </div>
-
-                  <div className="decision">
-                    <span>✓</span>
-                    <p>
-                      MongoDB will be used for storing meetings.
-                    </p>
-                  </div>
-
-                </div>
-
-                <div className="card">
-
-                  <div className="card-title">
-                    <span>📌</span>
-                    <h3>Action Items</h3>
-                  </div>
-
-                  <div className="action-item">
-
-                    <div className="action-check">
-                      ○
-                    </div>
-
-                    <div>
-                      <strong>Complete frontend</strong>
-                      <p>Ravi</p>
-                    </div>
-
-                    <span className="deadline">
-                      Friday
-                    </span>
-
-                  </div>
-
-                  <div className="action-item">
-
-                    <div className="action-check">
-                      ○
-                    </div>
-
-                    <div>
-                      <strong>Complete database</strong>
-                      <p>Priya</p>
-                    </div>
-
-                    <span className="deadline">
-                      Thursday
-                    </span>
-
-                  </div>
-
-                  <div className="action-item">
-
-                    <div className="action-check">
-                      ○
-                    </div>
-
-                    <div>
-                      <strong>Prepare testing</strong>
-                      <p>Team</p>
-                    </div>
-
-                    <span className="deadline">
-                      Monday
-                    </span>
-
-                  </div>
-
-                </div>
-
-              </div>
-
-            </div>
-
-          </section>
-        )}
-
-        {/* History */}
-        {activePage === "history" && (
-          <section className="content">
-
-            <div className="history-header">
-
-              <div>
-                <h2>Meeting History</h2>
-                <p>Access your previous meeting summaries.</p>
-              </div>
-
-              <input
-                className="search"
-                placeholder="🔍 Search meetings..."
+          <form className="add-task-form" onSubmit={addTask}>
+            <h3>Add a new task</h3>
+            <label>
+              Task description *
+              <textarea
+                value={newTask.task}
+                onChange={e =>
+                  setNewTask({ ...newTask, task: e.target.value })
+                }
+                placeholder="Enter the task..."
+                required
               />
+            </label>
 
+            <div className="form-grid">
+              <label>
+                Assigned to
+                <input
+                  value={newTask.assigned_to}
+                  onChange={e =>
+                    setNewTask({ ...newTask, assigned_to: e.target.value })
+                  }
+                  placeholder="Person responsible"
+                />
+              </label>
+              <label>
+                Deadline
+                <input
+                  value={newTask.deadline}
+                  onChange={e =>
+                    setNewTask({ ...newTask, deadline: e.target.value })
+                  }
+                  placeholder="e.g. Monday"
+                />
+              </label>
             </div>
 
-            <MeetingList />
+            <button className="primary-btn small-btn" disabled={savingTask}>
+              {savingTask ? "Adding..." : "+ Add Task"}
+            </button>
+          </form>
 
-          </section>
-        )}
+          <div className="task-summary">
+            <span>Pending: {tasks.filter(t => t.status === "Pending").length}</span>
+            <span>In Progress: {tasks.filter(t => t.status === "In Progress").length}</span>
+            <span>Completed: {tasks.filter(t => t.status === "Completed").length}</span>
+          </div>
 
-        {/* Settings */}
-        {activePage === "settings" && (
-          <section className="content">
-
-            <div className="card settings-card">
-
-              <h2>Settings</h2>
-
-              <div className="setting-row">
-                <div>
-                  <strong>Profile Name</strong>
-                  <p>Change your display name.</p>
-                </div>
-
-                <input value="Swetha" readOnly />
-              </div>
-
-              <div className="setting-row">
-                <div>
-                  <strong>Notifications</strong>
-                  <p>Receive meeting notifications.</p>
-                </div>
-
-                <input type="checkbox" defaultChecked />
-              </div>
-
-              <div className="setting-row">
-                <div>
-                  <strong>Auto Save</strong>
-                  <p>Automatically save meeting summaries.</p>
-                </div>
-
-                <input type="checkbox" defaultChecked />
-              </div>
-
+          {tasks.length ? (
+            <div className="task-list">
+              {tasks.map((task, index) => renderTask(task, index))}
             </div>
+          ) : (
+            <EmptyState text="No action items found. Add a task above." />
+          )}
+        </section>
 
-          </section>
-        )}
+        <section className="panel">
+          <h2>Conclusion</h2>
+          <p className="body-copy">
+            {summary.conclusion || "No conclusion available."}
+          </p>
+        </section>
 
+        <section className="panel">
+          <h2>Full Transcript</h2>
+          <details>
+            <summary>Show or hide transcript</summary>
+            <p className="transcript">
+              {result.transcript || "No transcript available."}
+            </p>
+          </details>
+        </section>
+      </>
+    );
+  }
+
+  function renderHistory() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">YOUR RECORDS</p>
+            <h1>Meeting History</h1>
+            <p className="muted">Open a previous meeting.</p>
+          </div>
+          <button className="primary-btn" onClick={refreshData}>
+            Refresh
+          </button>
+        </div>
+
+        <section className="panel">
+          {meetings.length === 0 ? (
+            <EmptyState text="Your processed meetings will appear here." />
+          ) : (
+            <div className="meeting-list">
+              {meetings.map(meeting => (
+                <div className="meeting-row" key={meeting.id}>
+                  <div className="meeting-file-icon">♫</div>
+                  <div className="meeting-info">
+                    <strong>{meeting.filename}</strong>
+                    <small>{meeting.meeting_date}</small>
+                  </div>
+                  <button
+                    className="outline-btn"
+                    onClick={() => openMeeting(meeting.id)}
+                  >
+                    Open meeting
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  function renderSettings() {
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">APPLICATION</p>
+            <h1>Settings</h1>
+            <p className="muted">Backend connection and application information.</p>
+          </div>
+        </div>
+
+        <section className="panel settings-panel">
+          <h2>Backend Connection</h2>
+          <p>Status: <strong>{backendStatus}</strong></p>
+          <p className="muted">Backend URL: {BACKEND_URL}</p>
+          <button className="outline-btn" onClick={checkBackend}>
+            Test connection
+          </button>
+          <hr />
+          <h2>About</h2>
+          <p className="muted">
+            AI Meeting Summarizer uses Whisper for speech-to-text
+            transcription and TF-IDF for extracting important meeting content.
+          </p>
+        </section>
+      </>
+    );
+  }
+
+  if (!user) {
+    return renderAuthPage();
+  }
+
+  return (
+    <div className="app-layout">
+      {renderSidebar()}
+
+      <main className="main-content">
+        <header className="topbar">
+          <span>AI Meeting Summarizer</span>
+          <div style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "14px"
+          }}>
+            <span className="topbar-status">
+              <span className={`status-dot ${
+                backendStatus === "Connected" ? "online" : "offline"
+              }`} />
+              {backendStatus}
+            </span>
+            <span className="muted">{user.name}</span>
+            <button className="outline-btn" onClick={handleLogout}>
+              Logout
+            </button>
+          </div>
+        </header>
+
+        <div className="page-content">
+          {error && (
+            <div className="alert alert-error">
+              {error}
+              <button onClick={() => setError("")}>×</button>
+            </div>
+          )}
+
+          {success && (
+            <div className="alert alert-success">
+              {success}
+              <button onClick={() => setSuccess("")}>×</button>
+            </div>
+          )}
+
+          {activePage === "Dashboard" && renderDashboard()}
+          {activePage === "Upload Meeting" && renderUpload()}
+          {activePage === "Summary" && renderSummary()}
+          {activePage === "Meeting History" && renderHistory()}
+          {activePage === "Settings" && renderSettings()}
+        </div>
       </main>
-
     </div>
   );
 }
 
-
-/* Meeting List Component */
-
-function MeetingList() {
-
-  const meetings = [
-    {
-      title: "Project Discussion",
-      date: "September 26, 2026",
-      duration: "45 minutes",
-      icon: "📊"
-    },
-    {
-      title: "Team Meeting",
-      date: "September 24, 2026",
-      duration: "32 minutes",
-      icon: "👥"
-    },
-    {
-      title: "Client Discussion",
-      date: "September 22, 2026",
-      duration: "28 minutes",
-      icon: "💼"
-    },
-    {
-      title: "Weekly Review",
-      date: "September 20, 2026",
-      duration: "40 minutes",
-      icon: "📅"
-    }
-  ];
-
+function StatCard({ title, value, icon }) {
   return (
-    <div className="meeting-list">
-
-      {meetings.map((meeting, index) => (
-
-        <div className="meeting-card" key={index}>
-
-          <div className="meeting-icon">
-            {meeting.icon}
-          </div>
-
-          <div className="meeting-info">
-            <h3>{meeting.title}</h3>
-            <p>
-              {meeting.date} • {meeting.duration}
-            </p>
-          </div>
-
-          <span className="status">
-            Summarized
-          </span>
-
-          <button className="view-summary">
-            View →
-          </button>
-
-        </div>
-
-      ))}
-
+    <div className="stat-card">
+      <div className="stat-top">
+        <span>{title}</span>
+        <span className="stat-icon">{icon}</span>
+      </div>
+      <strong>{value ?? 0}</strong>
     </div>
   );
+}
+
+function EmptyState({ text }) {
+  return <div className="empty-state">{text}</div>;
 }
 
 export default App;
+
